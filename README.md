@@ -14,8 +14,10 @@ Five pages:
   multiplayer game plays a drumroll and announces the winner.
 - **Stats** — every player's record, all single-game highs, the average score for each
   card (all players, Caleb and Allison together, or one), Caleb vs Allison win % per card, average/lowest/highest total per card, the pairing lattice, and card usage.
-- **Trends** — Caleb's or Allison's 10-game moving average of total, wildlife and maps
-  score, and the spread of each one's totals in 5-point bands. Tap a chart for detail.
+- **Trends** — 10-game moving averages (a line per player under All and Both, or one
+  player's total, wildlife and maps), the spread of totals in 5-point bands, how often each
+  run size takes a habitat's majority bonus, who owns each habitat, and a regression of
+  majority bonus on how lopsided a sheet's runs are. Tap a chart for detail.
 - **Log** — every game recorded, newest first. Tap one to see the full sheet.
 
 The two regulars are set by `REGULARS` in `src/App.jsx`. Names are matched

@@ -1198,6 +1198,14 @@ function Home({ games, cov, stats, onPlay, onGo }) {
   const best = stats.streaks[0] || null;
   const bestColour = best && regularFor(best.name) ? regularFor(best.name).color : null;
   const means = useMemo(() => cardMeans(stats.scored, "all"), [stats.scored]);
+  /* The five best cards together, and whether that combo has been out yet. */
+  const bestCombo = useMemo(() => {
+    if (ANIMALS.some((a) => !means.bestCard[a.key])) return null;
+    const cards = Object.fromEntries(ANIMALS.map((a) => [a.key, means.bestCard[a.key].card]));
+    const k = comboKey(cards);
+    const lastGame = games.find((g) => comboKey(g.cards) === k); // newest first
+    return { cards, times: cov.comboCount.get(k) || 0, last: lastGame ? lastGame.date : null };
+  }, [means, games, cov]);
 
   return (
     <div>
@@ -1400,6 +1408,25 @@ function Home({ games, cov, stats, onPlay, onGo }) {
             );
           })}
         </div>
+        {bestCombo && (
+          <div className="cs-bestcombo">
+            <p className="cs-legend">
+              {bestCombo.times ? (
+                <>
+                  This combo has been played{" "}
+                  <strong>
+                    {bestCombo.times === 1 ? "once" : `${bestCombo.times} times`}
+                  </strong>
+                  , last on <span className="mono">{bestCombo.last}</span>.
+                </>
+              ) : (
+                <>
+                  This combo has <strong>never been played</strong>.
+                </>
+              )}
+            </p>
+          </div>
+        )}
       </section>
 
       {!games.length && (
@@ -2701,6 +2728,638 @@ function DistChart({ bins, color, mean, peak }) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Habitats: run size against the majority bonus                       */
+/* ------------------------------------------------------------------ */
+
+/* How a run fared against the rest of the table. Positional rather than by
+   points, so 2-player and 3+ games read the same way. */
+const RUN_OUTCOMES = [
+  { key: "took", label: "Took it", alpha: 1 },
+  { key: "shared", label: "Shared", alpha: 0.55 },
+  { key: "second", label: "2nd (1 pt)", alpha: 0.28 },
+  { key: "missed", label: "Missed", alpha: 0 },
+];
+const MISSED_FILL = "#E3E7E1";
+
+/* Every scored seat in a game of 2+ players, per habitat: the run, how it
+   fared, and the biggest run anyone else had. A habitat left blank on every
+   sheet that game was never scored, so it is skipped. mode is "2" or "3"
+   (3 or more players). */
+function habitatRuns(rows, mode) {
+  const byGame = new Map();
+  rows.forEach((r) => {
+    if (r.players < 2 || (mode === "2") !== (r.players === 2)) return;
+    if (!byGame.has(r.gameId)) byGame.set(r.gameId, []);
+    byGame.get(r.gameId).push(r);
+  });
+  const out = Object.fromEntries(HABITATS.map((h) => [h.key, []]));
+  byGame.forEach((rs) => {
+    HABITATS.forEach((h) => {
+      const sizes = rs.map((r) => r.sizes[h.key]);
+      if (sizes.every((s) => !s)) return;
+      const max = Math.max(...sizes);
+      const leaders = sizes.filter((s) => s === max).length;
+      const rest = sizes.filter((s) => s !== max);
+      const second = rest.length ? Math.max(...rest) : null;
+      const secondCount = sizes.filter((s) => s === second).length;
+      rs.forEach((r, i) => {
+        const size = sizes[i];
+        const others = sizes.filter((_, j) => j !== i);
+        const outcome =
+          size === max
+            ? leaders === 1
+              ? "took"
+              : "shared"
+            : rs.length > 2 && size === second && secondCount === 1
+            ? "second"
+            : "missed";
+        out[h.key].push({
+          r,
+          size,
+          outcome,
+          bonus: r.bonusByHabitat[h.key],
+          gap: size - Math.max(...others),
+        });
+      });
+    });
+  });
+  return out;
+}
+
+/* Runs grouped by size, 0 up to the largest run seen in any habitat, so the
+   five charts share one axis. */
+function bySize(runs, top) {
+  const cols = [];
+  for (let s = 0; s <= top; s++)
+    cols.push({ size: s, n: 0, ...Object.fromEntries(RUN_OUTCOMES.map((o) => [o.key, 0])) });
+  runs.forEach((x) => {
+    const c = cols[Math.min(x.size, top)];
+    c.n++;
+    c[x.outcome]++;
+  });
+  return cols;
+}
+
+/* The smallest size from which runs took the bonus outright at least half the
+   time, counting every run that size or bigger — "usually wins from N". */
+function winsFrom(runs) {
+  const sizes = [...new Set(runs.map((x) => x.size))].sort((a, b) => a - b);
+  for (const s of sizes) {
+    const at = runs.filter((x) => x.size >= s);
+    if (at.length >= 3 && at.filter((x) => x.outcome === "took").length / at.length >= 0.5)
+      return s;
+  }
+  return null;
+}
+
+function RunChart({ cols, color, mode }) {
+  const [ref, width] = useWidth();
+  const [hover, setHover] = useState(null);
+  const H = 120;
+  const M = { l: 30, r: 4, t: 6, b: 20 };
+  const iw = Math.max(0, width - M.l - M.r);
+  const ih = H - M.t - M.b;
+  const bw = cols.length ? iw / cols.length : 0;
+  const y = (f) => M.t + ih - f * ih;
+  const labelEvery = bw >= 20 ? 1 : bw >= 10 ? 2 : 5;
+  const outcomes = RUN_OUTCOMES.filter((o) => mode !== "2" || o.key !== "second");
+  const hc = hover !== null ? cols[hover] : null;
+
+  return (
+    <div className="cs-chart" ref={ref}>
+      {width > 0 && (
+        <svg width={width} height={H} onPointerLeave={() => setHover(null)} role="img"
+          aria-label="Share of runs of each size that took the majority bonus">
+          {[0, 0.5, 1].map((f) => (
+            <g key={f}>
+              <line x1={M.l} x2={M.l + iw} y1={y(f)} y2={y(f)} className="cs-grid-line" />
+              <text x={M.l - 5} y={y(f) + 3} className="cs-axis" textAnchor="end">
+                {f * 100}%
+              </text>
+            </g>
+          ))}
+          {cols.map((c, i) => {
+            const x0 = M.l + i * bw + 1;
+            const w = Math.max(1, bw - 2);
+            let acc = 0;
+            return (
+              <g key={c.size} opacity={hover === null || hover === i ? 1 : 0.5}>
+                {c.n > 0 &&
+                  outcomes.map((o) => {
+                    const f = c[o.key] / c.n;
+                    if (!f) return null;
+                    const top = y(acc + f);
+                    const h = y(acc) - top;
+                    acc += f;
+                    return (
+                      <rect
+                        key={o.key}
+                        x={x0}
+                        y={top}
+                        width={w}
+                        height={Math.max(0, h - (acc < 1 ? 1 : 0))}
+                        rx={Math.min(2, w / 2)}
+                        fill={o.alpha ? color : MISSED_FILL}
+                        fillOpacity={o.alpha || 1}
+                      />
+                    );
+                  })}
+                {i % labelEvery === 0 && (
+                  <text x={x0 + w / 2} y={H - 6} className="cs-axis" textAnchor="middle">
+                    {c.size}
+                  </text>
+                )}
+                <rect
+                  x={M.l + i * bw}
+                  y={M.t}
+                  width={bw}
+                  height={ih}
+                  fill="transparent"
+                  onPointerEnter={() => setHover(i)}
+                  onPointerDown={() => setHover(i)}
+                />
+              </g>
+            );
+          })}
+        </svg>
+      )}
+      {hc && (
+        <div
+          className="cs-tip"
+          style={{ left: Math.min(Math.max(M.l + hover * bw - 60, 0), Math.max(0, width - 160)) }}
+        >
+          <div className="cs-tip-head">
+            Run of {hc.size} · {hc.n} time{hc.n === 1 ? "" : "s"}
+          </div>
+          {hc.n > 0 &&
+            outcomes.map((o) => (
+              <div key={o.key} className="cs-tip-row">
+                <span
+                  className="cs-swatch"
+                  style={{ background: o.alpha ? color : MISSED_FILL, opacity: o.alpha || 1 }}
+                />
+                <span className="cs-tip-label">{o.label}</span>
+                <span className="mono cs-tip-val">{hc[o.key]}</span>
+                <span className="mono cs-tip-raw">{Math.round((hc[o.key] / hc.n) * 100)}%</span>
+              </div>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Caleb against Allison, habitat by habitat, over every scored game both sat
+   in: average run, average bonus, and who came away with more bonus. */
+function habitatDuel(rows) {
+  const [r1, r2] = REGULARS;
+  const byGame = new Map();
+  rows.forEach((r) => {
+    if (!byGame.has(r.gameId)) byGame.set(r.gameId, {});
+    byGame.get(r.gameId)[r.key] = r;
+  });
+  const pairs = [...byGame.values()].filter((g) => g[r1.key] && g[r2.key]);
+  return {
+    games: pairs.length,
+    rows: HABITATS.map((h) => {
+      const t = { run: [0, 0], bonus: [0, 0], more: [0, 0], level: 0, n: 0 };
+      pairs.forEach((g) => {
+        const a = g[r1.key];
+        const b = g[r2.key];
+        if (!a.sizes[h.key] && !b.sizes[h.key]) return;
+        t.n++;
+        t.run[0] += a.sizes[h.key];
+        t.run[1] += b.sizes[h.key];
+        const ba = a.bonusByHabitat[h.key];
+        const bb = b.bonusByHabitat[h.key];
+        t.bonus[0] += ba;
+        t.bonus[1] += bb;
+        if (ba > bb) t.more[0]++;
+        else if (bb > ba) t.more[1]++;
+        else t.level++;
+      });
+      return { ...h, ...t };
+    }),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Spread: does a lopsided sheet earn more majority bonus?             */
+/* ------------------------------------------------------------------ */
+
+/* How uneven a sheet's five runs are: their standard deviation. 7-7-7-7-5 is
+   0.8, 1-2-10-10-10 is 4.2. */
+const spreadOf = (runs) => {
+  const m = runs.reduce((s, v) => s + v, 0) / runs.length;
+  return Math.sqrt(runs.reduce((s, v) => s + (v - m) ** 2, 0) / runs.length);
+};
+
+/* The two sheets the question started from: same 33 tiles, opposite shapes. */
+const SPREAD_EXAMPLES = [
+  { label: "7-7-7-7-5", runs: [7, 7, 7, 7, 5] },
+  { label: "1-2-10-10-10", runs: [1, 2, 10, 10, 10] },
+];
+
+/* Solve a small square system by Gauss-Jordan; null if it is singular. */
+function solve(A, b) {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, ...b.map((col) => col[i])]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-9) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c];
+    for (let k = c; k < M[c].length; k++) M[c][k] /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c];
+      for (let k = c; k < M[r].length; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((row) => row.slice(n));
+}
+
+/* Ordinary least squares: bonus = a + b·spread + c·tiles. Holding total tiles
+   in the model is what makes the comparison fair — a bigger sheet wins more
+   bonus whatever its shape, and 7-7-7-7-5 against 1-2-10-10-10 is a question
+   about shape at the same 33 tiles. */
+function spreadRegression(sheets) {
+  const n = sheets.length;
+  if (n < 10) return { n, fit: null };
+  const X = sheets.map((s) => [1, s.spread, s.tiles]);
+  const y = sheets.map((s) => s.bonus);
+  const XtX = [0, 1, 2].map((i) => [0, 1, 2].map((j) => X.reduce((s, r) => s + r[i] * r[j], 0)));
+  const Xty = [0, 1, 2].map((i) => X.reduce((s, r, k) => s + r[i] * y[k], 0));
+  const inv = solve(XtX, [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((col) => col));
+  if (!inv) return { n, fit: null };
+  const beta = [0, 1, 2].map((i) => inv[i].reduce((s, v, j) => s + v * Xty[j], 0));
+  const pred = (spread, tiles) => beta[0] + beta[1] * spread + beta[2] * tiles;
+  const ybar = y.reduce((s, v) => s + v, 0) / n;
+  const sse = sheets.reduce((s, sh) => s + (sh.bonus - pred(sh.spread, sh.tiles)) ** 2, 0);
+  const sst = y.reduce((s, v) => s + (v - ybar) ** 2, 0);
+  const sigma2 = sse / (n - 3);
+  const se = Math.sqrt(sigma2 * inv[1][1]);
+  /* Close enough to the t value for a 95% interval at these sample sizes. */
+  const t = 1.96 + 2.4 / (n - 3);
+  return {
+    n,
+    fit: {
+      beta,
+      pred,
+      r2: sst ? 1 - sse / sst : 0,
+      slope: beta[1],
+      lo: beta[1] - t * se,
+      hi: beta[1] + t * se,
+      tilesMean: sheets.reduce((s, sh) => s + sh.tiles, 0) / n,
+    },
+  };
+}
+
+function SpreadChart({ sheets, fit }) {
+  const [ref, width] = useWidth();
+  const [hover, setHover] = useState(null);
+  const H = 240;
+  const M = { l: 30, r: 12, t: 12, b: 28 };
+  const iw = Math.max(0, width - M.l - M.r);
+  const ih = H - M.t - M.b;
+  const examples = SPREAD_EXAMPLES.map((e) => ({ ...e, spread: spreadOf(e.runs) }));
+  const xmax = Math.max(5, Math.ceil(Math.max(...sheets.map((s) => s.spread), ...examples.map((e) => e.spread))));
+  const ymax = Math.max(4, Math.ceil(Math.max(...sheets.map((s) => s.bonus)) / 2) * 2);
+  const x = (v) => M.l + (v / xmax) * iw;
+  const y = (v) => M.t + ih - (v / ymax) * ih;
+  /* Bonus is a whole number, so sheets stack on the same few rows; a small
+     fixed nudge per sheet spreads them out without moving them off their row. */
+  const jit = (i) => (((i * 2654435761) % 1000) / 1000 - 0.5) * 0.35;
+  const yticks = [];
+  for (let v = 0; v <= ymax; v += ymax > 8 ? 2 : 1) yticks.push(v);
+  const xticks = [];
+  for (let v = 0; v <= xmax; v++) xticks.push(v);
+
+  const onMove = (e) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - box.left;
+    const py = e.clientY - box.top;
+    let best = null;
+    sheets.forEach((s, i) => {
+      const d = Math.hypot(x(s.spread) - px, y(s.bonus + jit(i)) - py);
+      if (d < 18 && (!best || d < best.d)) best = { i, d };
+    });
+    setHover(best ? best.i : null);
+  };
+  const hs = hover !== null ? sheets[hover] : null;
+  const line = fit
+    ? [0, xmax].map((v) => [x(v), y(Math.max(0, Math.min(ymax, fit.pred(v, fit.tilesMean))))])
+    : null;
+
+  return (
+    <div className="cs-chart" ref={ref}>
+      {width > 0 && (
+        <svg width={width} height={H} onPointerMove={onMove} onPointerDown={onMove}
+          onPointerLeave={() => setHover(null)} role="img"
+          aria-label="Majority bonus against how uneven a sheet's runs are">
+          {yticks.map((t) => (
+            <g key={t}>
+              <line x1={M.l} x2={M.l + iw} y1={y(t)} y2={y(t)} className="cs-grid-line" />
+              <text x={M.l - 6} y={y(t) + 3} className="cs-axis" textAnchor="end">{t}</text>
+            </g>
+          ))}
+          {xticks.map((t) => (
+            <text key={t} x={x(t)} y={H - 8} className="cs-axis" textAnchor="middle">{t}</text>
+          ))}
+          {sheets.map((s, i) => (
+            <circle key={i} cx={x(s.spread)} cy={y(s.bonus + jit(i))} r={hover === i ? 5 : 3.5}
+              fill="#5A6660" fillOpacity={hover === i ? 1 : 0.35}
+              stroke={hover === i ? "#fff" : "none"} strokeWidth="2" />
+          ))}
+          {line && (
+            <line x1={line[0][0]} y1={line[0][1]} x2={line[1][0]} y2={line[1][1]}
+              stroke="#16201C" strokeWidth="2" strokeLinecap="round" />
+          )}
+          {fit &&
+            examples.map((e, k) => {
+              const v = fit.pred(e.spread, 33);
+              const cx = x(e.spread);
+              const cy = y(Math.max(0, Math.min(ymax, v)));
+              return (
+                <g key={e.label} pointerEvents="none">
+                  <rect x={cx - 5} y={cy - 5} width="10" height="10" transform={`rotate(45 ${cx} ${cy})`}
+                    fill="#C0A040" stroke="#fff" strokeWidth="2" />
+                  <text x={cx + (k ? -9 : 9)} y={cy - 9} className="cs-endlabel cs-halo"
+                    textAnchor={k ? "end" : "start"}>
+                    {e.label} <tspan className="cs-endval">{v.toFixed(1)}</tspan>
+                  </text>
+                </g>
+              );
+            })}
+        </svg>
+      )}
+      {hs && (
+        <div className="cs-tip"
+          style={{ left: Math.min(Math.max(x(hs.spread) - 80, 0), Math.max(0, width - 180)) }}>
+          <div className="cs-tip-head">
+            {displayName(hs.r.name)} · {hs.r.date}
+          </div>
+          <div className="cs-tip-row">
+            <span className="cs-tip-label">Runs</span>
+            <span className="mono">{hs.runs.join("-")}</span>
+          </div>
+          <div className="cs-tip-row">
+            <span className="cs-tip-label">Spread</span>
+            <span className="mono cs-tip-val">{hs.spread.toFixed(1)}</span>
+          </div>
+          <div className="cs-tip-row">
+            <span className="cs-tip-label">Majority bonus</span>
+            <span className="mono cs-tip-val">{hs.bonus}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SpreadPanel({ rows }) {
+  const [mode, setMode] = useState("2");
+  const sheets = useMemo(
+    () =>
+      rows
+        .filter((r) => r.players >= 2 && (mode === "2") === (r.players === 2))
+        .map((r) => {
+          const runs = HABITATS.map((h) => r.sizes[h.key]);
+          return { r, runs, spread: spreadOf(runs), tiles: runs.reduce((s, v) => s + v, 0), bonus: r.bonus };
+        })
+        .filter((s) => s.tiles > 0),
+    [rows, mode]
+  );
+  const { n, fit } = useMemo(() => spreadRegression(sheets), [sheets]);
+  const ex = fit
+    ? SPREAD_EXAMPLES.map((e) => ({ ...e, v: fit.pred(spreadOf(e.runs), 33) }))
+    : null;
+  const clear = fit && (fit.lo > 0 || fit.hi < 0);
+  /* A prediction for a shape more lopsided (or more even) than anything logged
+     runs the line past the data, which is worth saying. */
+  const seen = sheets.length
+    ? [Math.min(...sheets.map((s) => s.spread)), Math.max(...sheets.map((s) => s.spread))]
+    : [0, 0];
+  const outside = SPREAD_EXAMPLES.filter((e) => {
+    const v = spreadOf(e.runs);
+    return v < seen[0] - 0.25 || v > seen[1] + 0.25;
+  });
+
+  return (
+    <div className="cs-panel">
+      <div className="cs-panel-head">
+        <h2>Spread and the majority bonus</h2>
+        <div className="cs-actions">
+          <div className="cs-seg">
+            {[["2", "2 players"], ["3", "3+ players"]].map(([k, label]) => (
+              <button key={k} className={"cs-segbtn" + (mode === k ? " on" : "")} onClick={() => setMode(k)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="cs-legend cs-legend-wide">
+        Does a lopsided sheet earn more majority bonus than an even one with the same number
+        of tiles? Spread is how uneven a sheet's five runs are (their standard deviation):
+        7-7-7-7-5 is 0.8, 1-2-10-10-10 is 4.2. Each dot is one sheet; the line is a regression
+        of bonus on spread with total tiles held at the average, and the gold diamonds are
+        what it predicts for those two 33-tile sheets. Every player, Mega C excluded.
+      </p>
+      {fit ? (
+        <>
+          <div className="cs-regress">
+            <div>
+              <span className="cs-stat-label">Each +1 spread</span>
+              <span className="cs-regress-big mono">
+                {fit.slope >= 0 ? "+" : ""}
+                {fit.slope.toFixed(2)}
+              </span>
+              <span className="cs-stat-sub mono">
+                bonus pts · 95% {fit.lo.toFixed(2)} to {fit.hi.toFixed(2)}
+              </span>
+            </div>
+            <div>
+              <span className="cs-stat-label">Each +1 tile</span>
+              <span className="cs-regress-big mono">
+                {fit.beta[2] >= 0 ? "+" : ""}
+                {fit.beta[2].toFixed(2)}
+              </span>
+              <span className="cs-stat-sub mono">bonus pts, same spread</span>
+            </div>
+            <div>
+              <span className="cs-stat-label">Fit</span>
+              <span className="cs-regress-big mono">{Math.round(fit.r2 * 100)}%</span>
+              <span className="cs-stat-sub mono">of bonus explained · {n} sheets</span>
+            </div>
+          </div>
+          <p className="cs-regress-verdict">
+            At 33 tiles the model expects <strong>{ex[0].v.toFixed(1)}</strong> bonus for{" "}
+            {ex[0].label} and <strong>{ex[1].v.toFixed(1)}</strong> for {ex[1].label}.{" "}
+            {clear
+              ? fit.slope > 0
+                ? "Spreading out pays: the effect is clear of zero."
+                : "Keeping it even pays: the effect is clear of zero."
+              : "The range still crosses zero, so there is no clear answer yet — more games will tighten it."}
+            {outside.length > 0 &&
+              ` ${outside.map((e) => e.label).join(" and ")} ${
+                outside.length === 1 ? "is" : "are"
+              } more ${spreadOf(outside[0].runs) > seen[1] ? "lopsided" : "even"} than any sheet logged (spreads here run ${seen[0].toFixed(1)}–${seen[1].toFixed(1)}), so that prediction stretches the line past the data.`}
+          </p>
+          <SpreadChart sheets={sheets} fit={fit} />
+          <p className="cs-axis-note">Spread (standard deviation of the five runs) · bonus points up the side</p>
+        </>
+      ) : (
+        <p className="cs-legend">
+          Needs at least 10 {mode === "2" ? "2-player" : "3+ player"} sheets; there{" "}
+          {n === 1 ? "is" : "are"} {n} so far.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function HabitatPanels({ rows }) {
+  const [mode, setMode] = useState("2");
+  const runs = useMemo(() => habitatRuns(rows, mode), [rows, mode]);
+  const top = useMemo(
+    () => Math.max(1, ...HABITATS.flatMap((h) => runs[h.key].map((x) => x.size))),
+    [runs]
+  );
+  const duel = useMemo(() => habitatDuel(rows), [rows]);
+  const [r1, r2] = REGULARS;
+  const any = HABITATS.some((h) => runs[h.key].length);
+  const outcomes = RUN_OUTCOMES.filter((o) => mode !== "2" || o.key !== "second");
+
+  return (
+    <>
+      <div className="cs-panel">
+        <div className="cs-panel-head">
+          <h2>Run size and the majority bonus</h2>
+          <div className="cs-actions">
+            <div className="cs-seg">
+              {[["2", "2 players"], ["3", "3+ players"]].map(([k, label]) => (
+                <button
+                  key={k}
+                  className={"cs-segbtn" + (mode === k ? " on" : "")}
+                  onClick={() => setMode(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <p className="cs-legend cs-legend-wide">
+          For every run of each size, how often it was the biggest at the table and took the
+          bonus outright, tied for biggest and shared it,
+          {mode === "3" ? " came a clear second for 1 point," : ""} or missed out. Every
+          player counts, Mega C excluded. "Wins from" is the smallest run that, at that size
+          or bigger, took the bonus at least half the time. Tap a bar for the counts.
+        </p>
+        <div className="cs-chart-legend">
+          {outcomes.map((o) => (
+            <span key={o.key}>
+              <span
+                className="cs-swatch"
+                style={{ background: o.alpha ? "#5A6660" : MISSED_FILL, opacity: o.alpha || 1 }}
+              />
+              {o.label}
+            </span>
+          ))}
+        </div>
+        {any ? (
+          <div className="cs-runs">
+            {HABITATS.map((h) => {
+              const list = runs[h.key];
+              const from = winsFrom(list);
+              return (
+                <div key={h.key} className="cs-run">
+                  <div className="cs-dist-head">
+                    <strong style={{ color: h.color }}>{h.label}</strong>
+                    <span className="mono">
+                      {list.length} runs{from !== null ? ` · wins from ${from}` : ""}
+                    </span>
+                  </div>
+                  {list.length > 0 && (
+                    <RunChart cols={bySize(list, top)} color={h.color} mode={mode} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="cs-legend">
+            No {mode === "2" ? "2-player" : "3+ player"} games scored yet.
+          </p>
+        )}
+        {any && <p className="cs-axis-note">Run size (tiles)</p>}
+      </div>
+
+      <div className="cs-panel">
+        <div className="cs-panel-head">
+          <h2>Who owns each habitat</h2>
+        </div>
+        <p className="cs-legend cs-legend-wide">
+          {r1.label} against {r2.label} in the {duel.games} scored game
+          {duel.games === 1 ? "" : "s"} you both played, any number of players: average run,
+          average majority bonus, and who came away with more bonus from that habitat (the
+          record reads {r1.label}–{r2.label}–level). Mega C excluded.
+        </p>
+        {duel.games ? (
+          <div className="cs-table-wrap">
+            <table className="cs-table mono cs-owns">
+              <thead>
+                <tr>
+                  <th className="cs-td-name">Habitat</th>
+                  <th>More bonus</th>
+                  <th style={{ color: r1.color }}>{r1.label} run</th>
+                  <th style={{ color: r2.color }}>{r2.label} run</th>
+                  <th style={{ color: r1.color }}>{r1.label} bonus</th>
+                  <th style={{ color: r2.color }}>{r2.label} bonus</th>
+                </tr>
+              </thead>
+              <tbody>
+                {duel.rows.map((h) => {
+                  const lead = h.more[0] > h.more[1] ? r1 : h.more[1] > h.more[0] ? r2 : null;
+                  const avg = (v) => (h.n ? (v / h.n).toFixed(1) : "–");
+                  return (
+                    <tr key={h.key}>
+                      <td className="cs-td-name" style={{ color: h.color }}>
+                        {h.label}
+                      </td>
+                      <td className="cs-td-total">
+                        <span style={lead ? { color: lead.color } : undefined}>
+                          {lead ? lead.label : "Even"}
+                        </span>{" "}
+                        <span className="cs-owns-rec">
+                          {h.more[0]}–{h.more[1]}–{h.level}
+                        </span>
+                      </td>
+                      <td className={h.run[0] > h.run[1] ? "cs-td-lead" : ""}>{avg(h.run[0])}</td>
+                      <td className={h.run[1] > h.run[0] ? "cs-td-lead" : ""}>{avg(h.run[1])}</td>
+                      <td className={h.bonus[0] > h.bonus[1] ? "cs-td-lead" : ""}>
+                        {avg(h.bonus[0])}
+                      </td>
+                      <td className={h.bonus[1] > h.bonus[0] ? "cs-td-lead" : ""}>
+                        {avg(h.bonus[1])}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="cs-legend">No scored games with both of you yet.</p>
+        )}
+      </div>
+    </>
+  );
+}
+
 /* Line colors for guests in the everyone view. The regulars keep their own
    colors everywhere; green and red are close for red-green colorblind eyes,
    so every line is also named at its end and in the readout. */
@@ -2910,8 +3569,12 @@ function Trends({ stats }) {
       : `${picked[1]}'s`;
   const points = useMemo(() => trendSeries(rows, picked[0]), [rows, picked[0]]);
 
-  /* The everyone view: a line per person with a button, on one measure. */
+  /* All and Both: a line per person, on one measure. All is everyone with a
+     button; Both is just the regulars, on a timeline of the games either of
+     them played. */
   const [metric, setMetric] = useState("total");
+  const isAll = picked[0] === "all";
+  const isMulti = isAll || picked[0] === "both";
   const people = useMemo(() => {
     let g = 0;
     return choices
@@ -2919,10 +3582,13 @@ function Trends({ stats }) {
       .map(([k, label]) => {
         const reg = REGULARS.find((r) => r.key === k);
         return { key: k, label, color: reg ? reg.color : GUEST_COLORS[g++ % GUEST_COLORS.length] };
-      });
-  }, [choices]);
-  const multi = useMemo(() => playerLines(rows, people, metric), [rows, people, metric]);
-  const isAll = picked[0] === "all";
+      })
+      .filter((p) => isAll || REGULARS.some((r) => r.key === p.key));
+  }, [choices, isAll]);
+  const multi = useMemo(
+    () => playerLines(isAll ? rows : rows.filter((r) => regularFor(r.name)), people, metric),
+    [rows, people, metric, isAll]
+  );
   const metricLabel = TREND_SERIES.find((s) => s.key === metric).label.toLowerCase();
 
   /* Distribution: one shared 5-point range across both regulars. */
@@ -2971,13 +3637,14 @@ function Trends({ stats }) {
             </div>
           </div>
         </div>
-        {isAll ? (
+        {isMulti ? (
           <>
             <p className="cs-legend cs-legend-wide">
               Each player's own {metricLabel} score averaged over their last {TREND_WINDOW}{" "}
-              games, on one timeline of every game played, so a line only moves when that
-              person played. The scale starts near the lowest line, not at zero. Guests show
-              once they have {TREND_MIN_GAMES} scored games. Mega C
+              games, on one timeline of every game {isAll ? "played" : "either of you played"},
+              so a line only moves when that person played. The scale starts near the lowest
+              line, not at zero.
+              {isAll ? ` Guests show once they have ${TREND_MIN_GAMES} scored games.` : ""} Mega C
               excluded. Tap or hover the chart for any game.
             </p>
             <div className="cs-seg cs-seg-scroll cs-seg-metric">
@@ -3011,8 +3678,7 @@ function Trends({ stats }) {
         ) : (
         <>
         <p className="cs-legend cs-legend-wide">
-          {whoText} average over the last {TREND_WINDOW} games, game by game
-          {picked[0] === "both" ? ". With both of you in view, every score in those games counts" : ""}. Total is
+          {whoText} average over the last {TREND_WINDOW} games, game by game. Total is
           the whole sheet; wildlife and maps are its two biggest parts, so the gap between
           them and the total is majorities and pinecones. The first {TREND_WINDOW - 1}{" "}
           points average fewer games. Mega C excluded. Tap or hover the chart for any game.
@@ -3040,7 +3706,7 @@ function Trends({ stats }) {
                       {TREND_SERIES.map((s) => (
                         <th key={s.key}>{s.label} avg</th>
                       ))}
-                      <th>{picked[0] === "all" || picked[0] === "both" ? "Avg total that game" : "Total that game"}</th>
+                      <th>Total that game</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3100,6 +3766,9 @@ function Trends({ stats }) {
           <p className="cs-legend">No scored games yet.</p>
         )}
       </div>
+
+      <HabitatPanels rows={rows} />
+      <SpreadPanel rows={rows} />
     </div>
   );
 }
@@ -3667,6 +4336,8 @@ const CSS = `
 .cs-rec-who { font-size: 11px; color: var(--ink-2); }
 .cs-rec-who strong { font-weight: 600; color: var(--ink); }
 
+.cs-bestcombo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.cs-bestcombo .cs-legend strong { color: var(--ink); }
 .cs-bestcards { display: flex; gap: 14px; flex-wrap: wrap; }
 .cs-bestcard { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 74px; }
 .cs-bestcard-letter { width: 38px; height: 46px; border-radius: 7px; color: #fff; font-size: 19px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
@@ -3878,6 +4549,16 @@ const CSS = `
 .cs-chart-table summary { cursor: pointer; color: var(--ink-2); }
 .cs-chart-table .cs-table-wrap { max-height: 320px; overflow: auto; margin-top: 8px; }
 .cs-dist + .cs-dist { margin-top: 14px; }
+.cs-runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px 22px; }
+.cs-regress { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 4px 0 10px; }
+.cs-regress > div { display: flex; flex-direction: column; gap: 2px; }
+.cs-regress-big { font-size: 24px; font-weight: 600; }
+.cs-halo { paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+.cs-regress-verdict { font-size: 13px; margin: 0 0 10px; max-width: 640px; }
+.cs-td-lead { color: var(--ink); font-weight: 600; }
+.cs-owns td:not(.cs-td-name):not(.cs-td-lead) { color: var(--ink-2); }
+.cs-owns-rec { font-size: 11px; color: var(--ink-2); font-weight: 400; }
+.cs-owns td, .cs-owns th { white-space: nowrap; }
 .cs-dist-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 12px; color: var(--ink-2); margin-bottom: 2px; }
 .cs-dist-head strong { font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 13px; }
 .cs-n { font-style: normal; font-size: 8px; color: var(--ink-2); margin-left: 3px; vertical-align: super; }
