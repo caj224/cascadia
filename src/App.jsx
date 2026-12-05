@@ -2948,18 +2948,12 @@ function habitatDuel(rows) {
 /* Spread: does a lopsided sheet earn more majority bonus?             */
 /* ------------------------------------------------------------------ */
 
-/* How uneven a sheet's five runs are: their standard deviation. 7-7-7-7-5 is
-   0.8, 1-2-10-10-10 is 4.2. */
+/* How uneven a sheet's five runs are: their standard deviation. Five equal
+   runs are 0; the more lopsided the sheet, the higher it goes. */
 const spreadOf = (runs) => {
   const m = runs.reduce((s, v) => s + v, 0) / runs.length;
   return Math.sqrt(runs.reduce((s, v) => s + (v - m) ** 2, 0) / runs.length);
 };
-
-/* The two sheets the question started from: same 33 tiles, opposite shapes. */
-const SPREAD_EXAMPLES = [
-  { label: "7-7-7-7-5", runs: [7, 7, 7, 7, 5] },
-  { label: "1-2-10-10-10", runs: [1, 2, 10, 10, 10] },
-];
 
 /* Solve a small square system by Gauss-Jordan; null if it is singular. */
 function solve(A, b) {
@@ -2983,8 +2977,7 @@ function solve(A, b) {
 
 /* Ordinary least squares: bonus = a + b·spread + c·tiles. Holding total tiles
    in the model is what makes the comparison fair — a bigger sheet wins more
-   bonus whatever its shape, and 7-7-7-7-5 against 1-2-10-10-10 is a question
-   about shape at the same 33 tiles. */
+   bonus whatever its shape, and the question is about shape at the same size. */
 function spreadRegression(sheets) {
   const n = sheets.length;
   if (n < 10) return { n, fit: null };
@@ -3024,8 +3017,7 @@ function SpreadChart({ sheets, fit }) {
   const M = { l: 30, r: 12, t: 12, b: 28 };
   const iw = Math.max(0, width - M.l - M.r);
   const ih = H - M.t - M.b;
-  const examples = SPREAD_EXAMPLES.map((e) => ({ ...e, spread: spreadOf(e.runs) }));
-  const xmax = Math.max(5, Math.ceil(Math.max(...sheets.map((s) => s.spread), ...examples.map((e) => e.spread))));
+  const xmax = Math.max(1, Math.ceil(Math.max(...sheets.map((s) => s.spread))));
   const ymax = Math.max(4, Math.ceil(Math.max(...sheets.map((s) => s.bonus)) / 2) * 2);
   const x = (v) => M.l + (v / xmax) * iw;
   const y = (v) => M.t + ih - (v / ymax) * ih;
@@ -3077,22 +3069,6 @@ function SpreadChart({ sheets, fit }) {
             <line x1={line[0][0]} y1={line[0][1]} x2={line[1][0]} y2={line[1][1]}
               stroke="#16201C" strokeWidth="2" strokeLinecap="round" />
           )}
-          {fit &&
-            examples.map((e, k) => {
-              const v = fit.pred(e.spread, 33);
-              const cx = x(e.spread);
-              const cy = y(Math.max(0, Math.min(ymax, v)));
-              return (
-                <g key={e.label} pointerEvents="none">
-                  <rect x={cx - 5} y={cy - 5} width="10" height="10" transform={`rotate(45 ${cx} ${cy})`}
-                    fill="#C0A040" stroke="#fff" strokeWidth="2" />
-                  <text x={cx + (k ? -9 : 9)} y={cy - 9} className="cs-endlabel cs-halo"
-                    textAnchor={k ? "end" : "start"}>
-                    {e.label} <tspan className="cs-endval">{v.toFixed(1)}</tspan>
-                  </text>
-                </g>
-              );
-            })}
         </svg>
       )}
       {hs && (
@@ -3133,19 +3109,7 @@ function SpreadPanel({ rows }) {
     [rows, mode]
   );
   const { n, fit } = useMemo(() => spreadRegression(sheets), [sheets]);
-  const ex = fit
-    ? SPREAD_EXAMPLES.map((e) => ({ ...e, v: fit.pred(spreadOf(e.runs), 33) }))
-    : null;
   const clear = fit && (fit.lo > 0 || fit.hi < 0);
-  /* A prediction for a shape more lopsided (or more even) than anything logged
-     runs the line past the data, which is worth saying. */
-  const seen = sheets.length
-    ? [Math.min(...sheets.map((s) => s.spread)), Math.max(...sheets.map((s) => s.spread))]
-    : [0, 0];
-  const outside = SPREAD_EXAMPLES.filter((e) => {
-    const v = spreadOf(e.runs);
-    return v < seen[0] - 0.25 || v > seen[1] + 0.25;
-  });
 
   return (
     <div className="cs-panel">
@@ -3164,9 +3128,9 @@ function SpreadPanel({ rows }) {
       <p className="cs-legend cs-legend-wide">
         Does a lopsided sheet earn more majority bonus than an even one with the same number
         of tiles? Spread is how uneven a sheet's five runs are (their standard deviation):
-        7-7-7-7-5 is 0.8, 1-2-10-10-10 is 4.2. Each dot is one sheet; the line is a regression
-        of bonus on spread with total tiles held at the average, and the gold diamonds are
-        what it predicts for those two 33-tile sheets. Every player, Mega C excluded.
+        five equal runs are 0, and the more lopsided the sheet, the higher it goes. Each dot
+        is one sheet; the line is a regression of bonus on spread with total tiles held at
+        the average. Every player, Mega C excluded.
       </p>
       {fit ? (
         <>
@@ -3196,17 +3160,11 @@ function SpreadPanel({ rows }) {
             </div>
           </div>
           <p className="cs-regress-verdict">
-            At 33 tiles the model expects <strong>{ex[0].v.toFixed(1)}</strong> bonus for{" "}
-            {ex[0].label} and <strong>{ex[1].v.toFixed(1)}</strong> for {ex[1].label}.{" "}
             {clear
               ? fit.slope > 0
                 ? "Spreading out pays: the effect is clear of zero."
                 : "Keeping it even pays: the effect is clear of zero."
               : "The range still crosses zero, so there is no clear answer yet — more games will tighten it."}
-            {outside.length > 0 &&
-              ` ${outside.map((e) => e.label).join(" and ")} ${
-                outside.length === 1 ? "is" : "are"
-              } more ${spreadOf(outside[0].runs) > seen[1] ? "lopsided" : "even"} than any sheet logged (spreads here run ${seen[0].toFixed(1)}–${seen[1].toFixed(1)}), so that prediction stretches the line past the data.`}
           </p>
           <SpreadChart sheets={sheets} fit={fit} />
           <p className="cs-axis-note">Spread (standard deviation of the five runs) · bonus points up the side</p>
@@ -4553,7 +4511,6 @@ const CSS = `
 .cs-regress { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 4px 0 10px; }
 .cs-regress > div { display: flex; flex-direction: column; gap: 2px; }
 .cs-regress-big { font-size: 24px; font-weight: 600; }
-.cs-halo { paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
 .cs-regress-verdict { font-size: 13px; margin: 0 0 10px; max-width: 640px; }
 .cs-td-lead { color: var(--ink); font-weight: 600; }
 .cs-owns td:not(.cs-td-name):not(.cs-td-lead) { color: var(--ink-2); }
