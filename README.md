@@ -13,7 +13,7 @@ Five pages:
   Habitat majorities are computed for you. Defaults to Allison and Caleb. Saving a
   multiplayer game plays a drumroll and announces the winner.
 - **Stats** — every player's record, all single-game highs, the average score for each
-  card (all players, Caleb and Allison together, or one), Caleb vs Allison win % per card, average/lowest/highest total per card, the pairing lattice, and card usage.
+  card (all players, Caleb and Allison together, or one), Caleb vs Allison win % per card, average/lowest/highest total per card, the top 5 animal card duos by average total, the pairing lattice, and card usage.
 - **Trends** — 10-game moving averages (a line per player under All and Both, or one
   player's total, wildlife and maps), the spread of totals in 5-point bands, how often each
   run size takes a habitat's majority bonus, who owns each habitat, and a regression of

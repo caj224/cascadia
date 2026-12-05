@@ -894,6 +894,39 @@ function cardDuels(games) {
   return acc;
 }
 
+/* Card pairs across two animals — Bear B with Fox D, say — and how the whole
+   sheet scores when both are out. who is "all", "both" or a regular's key, as
+   in cardMeans. A pair needs `min` games before it can rank, so one lucky game
+   cannot top the list. Ranked by average total. */
+const DUO_MIN = 3;
+function topDuos(rows, who, min = DUO_MIN, count = 5) {
+  const acc = new Map();
+  rows.forEach((r) => {
+    if (who === "both" ? !regularFor(r.name) : who !== "all" && r.key !== who) return;
+    for (let i = 0; i < ANIMALS.length; i++)
+      for (let j = i + 1; j < ANIMALS.length; j++) {
+        const a = ANIMALS[i];
+        const b = ANIMALS[j];
+        const ca = r.cards[a.key];
+        const cb = r.cards[b.key];
+        if (!ca || !cb) continue;
+        const k = `${a.key}:${ca}|${b.key}:${cb}`;
+        if (!acc.has(k))
+          acc.set(k, { a, b, ca, cb, seats: 0, games: new Set(), total: 0, pair: 0 });
+        const d = acc.get(k);
+        d.seats++;
+        d.games.add(r.gameId);
+        d.total += r.total;
+        d.pair += r.animals[a.key] + r.animals[b.key];
+      }
+  });
+  return [...acc.values()]
+    .filter((d) => d.games.size >= min)
+    .map((d) => ({ ...d, n: d.games.size, avgTotal: d.total / d.seats, avgPair: d.pair / d.seats }))
+    .sort((x, y) => y.avgTotal - x.avgTotal || y.n - x.n)
+    .slice(0, count);
+}
+
 /* Highest single-game score on each scoring card, every player. Uses the
    same tie-break as the records: oldest first, so matching a score does not
    take it. Empty cells (card never scored) are null. */
@@ -3109,7 +3142,6 @@ function SpreadPanel({ rows }) {
     [rows, mode]
   );
   const { n, fit } = useMemo(() => spreadRegression(sheets), [sheets]);
-  const clear = fit && (fit.lo > 0 || fit.hi < 0);
 
   return (
     <div className="cs-panel">
@@ -3159,13 +3191,6 @@ function SpreadPanel({ rows }) {
               <span className="cs-stat-sub mono">of bonus explained · {n} sheets</span>
             </div>
           </div>
-          <p className="cs-regress-verdict">
-            {clear
-              ? fit.slope > 0
-                ? "Spreading out pays: the effect is clear of zero."
-                : "Keeping it even pays: the effect is clear of zero."
-              : "The range still crosses zero, so there is no clear answer yet — more games will tighten it."}
-          </p>
           <SpreadChart sheets={sheets} fit={fit} />
           <p className="cs-axis-note">Spread (standard deviation of the five runs) · bonus points up the side</p>
         </>
@@ -3745,6 +3770,8 @@ function Stats({ games, cov, stats }) {
   );
   const avg = useMemo(() => playerMeans(rows), [rows]);
   const [totWho, setTotWho] = useState("both"); // "both" | a regular's key
+  const [duoWho, setDuoWho] = useState("both"); // "all" | "both" | a regular's key
+  const duos = useMemo(() => topDuos(rows, duoWho), [rows, duoWho]);
   const tot = useMemo(() => cardTotals(rows, totWho), [rows, totWho]);
   const highs = useMemo(() => cardHighs(rows), [rows]);
   const pct = (cov.played.size / TOTAL_COMBOS) * 100;
@@ -4079,6 +4106,72 @@ function Stats({ games, cov, stats }) {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div className="cs-panel">
+        <div className="cs-panel-head">
+          <h2>Top 5 animal duos</h2>
+          <div className="cs-actions">
+            <div className="cs-seg">
+              {[["all", "All"], ["both", "Both"], ...REGULARS.map((r) => [r.key, r.label])].map(
+                ([k, label]) => (
+                  <button
+                    key={k}
+                    className={"cs-segbtn" + (duoWho === k ? " on" : "")}
+                    onClick={() => setDuoWho(k)}
+                  >
+                    {label}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+        <p className="cs-legend cs-legend-wide">
+          Pairs of scoring cards for two different animals, ranked by the average total
+          score in games where both were out. A pair needs {DUO_MIN} games to count. The
+          last column is what those two animals scored together. All is every player, Both
+          is {REGULARS.map((r) => r.label).join(" and ")}; Mega C excluded.
+        </p>
+        {duos.length ? (
+          <div className="cs-table-wrap">
+            <table className="cs-table mono cs-duos">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th className="cs-td-name">Duo</th>
+                  <th>Games</th>
+                  <th>Avg total</th>
+                  <th>From the duo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {duos.map((d, i) => (
+                  <tr key={`${d.a.key}${d.ca}${d.b.key}${d.cb}`}>
+                    <td>{i + 1}</td>
+                    <td className="cs-td-name">
+                      <span className="cs-duo">
+                        {[[d.a, d.ca], [d.b, d.cb]].map(([an, c]) => (
+                          <span key={an.key} className="cs-duo-card">
+                            <span className="cs-chip" style={{ background: an.color }}>
+                              {c}
+                            </span>
+                            <span style={{ color: an.color }}>{an.label}</span>
+                          </span>
+                        ))}
+                      </span>
+                    </td>
+                    <td>{d.n}</td>
+                    <td className="cs-td-total">{d.avgTotal.toFixed(1)}</td>
+                    <td>{d.avgPair.toFixed(1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="cs-legend">No pair has been out in {DUO_MIN} scored games yet.</p>
+        )}
       </div>
 
       <div className="cs-panel">
@@ -4478,6 +4571,9 @@ const CSS = `
 .cs-td-total { font-weight: 600; font-size: 14px; }
 .cs-td-none { color: #C3CBC2; }
 .cs-td-best { background: #E7F0E7; color: #24503A; font-weight: 600; border-radius: 4px; }
+.cs-duo { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; }
+.cs-duo-card { display: inline-flex; align-items: center; gap: 5px; font-family: 'Bricolage Grotesque', system-ui, sans-serif; font-size: 12px; font-weight: 700; }
+.cs-duos .cs-td-name { position: static; }
 .cs-td-worst { background: #F6E6E3; color: #8E3329; font-weight: 600; border-radius: 4px; }
 
 /* Charts */
@@ -4511,7 +4607,6 @@ const CSS = `
 .cs-regress { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 4px 0 10px; }
 .cs-regress > div { display: flex; flex-direction: column; gap: 2px; }
 .cs-regress-big { font-size: 24px; font-weight: 600; }
-.cs-regress-verdict { font-size: 13px; margin: 0 0 10px; max-width: 640px; }
 .cs-td-lead { color: var(--ink); font-weight: 600; }
 .cs-owns td:not(.cs-td-name):not(.cs-td-lead) { color: var(--ink-2); }
 .cs-owns-rec { font-size: 11px; color: var(--ink-2); font-weight: 400; }
@@ -4556,6 +4651,7 @@ const CSS = `
   .cs-h2h-more { grid-template-columns: 1fr; gap: 14px; }
   .cs-suggest-letter { width: 40px; height: 50px; font-size: 19px; }
   .cs-tabs { overflow-x: auto; scrollbar-width: none; }
+  .cs-duo { flex-direction: column; gap: 4px; }
   .cs-tab { padding: 8px 8px; flex: none; }
 }
 @media (prefers-reduced-motion: reduce) { .cs-root * { transition: none !important; animation: none !important; } }
